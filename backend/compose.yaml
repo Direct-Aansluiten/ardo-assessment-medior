@@ -1,0 +1,115 @@
+# Container names start with this, e.g. ardo-assessment-flutter-1.
+name: ardo-assessment
+
+services:
+    laravel.test:
+        build:
+            context: './vendor/laravel/sail/runtimes/8.5'
+            dockerfile: Dockerfile
+            args:
+                WWWGROUP: '${WWWGROUP}'
+        image: 'sail-8.5/app'
+        extra_hosts:
+            - 'host.docker.internal:host-gateway'
+        ports:
+            - '${APP_PORT:-8100}:80'
+        environment:
+            WWWUSER: '${WWWUSER}'
+            LARAVEL_SAIL: 1
+            XDEBUG_MODE: '${SAIL_XDEBUG_MODE:-off}'
+            XDEBUG_CONFIG: '${SAIL_XDEBUG_CONFIG:-client_host=host.docker.internal}'
+            IGNITION_LOCAL_SITES_PATH: '${PWD}'
+        volumes:
+            - '.:/var/www/html'
+        networks:
+            - sail
+        depends_on:
+            pgsql:
+                condition: service_healthy
+
+    # Prepares the app on every `sail up`: an APP_KEY when .env has none yet,
+    # the migrations, and the demo seeder (safe to run again). Then keeps the
+    # demo readings topped up to the current hour while the containers run.
+    scheduler:
+        image: 'sail-8.5/app'
+        command:
+            - sh
+            - -c
+            - >-
+                (grep -q '^APP_KEY=base64:' .env || php artisan key:generate --force)
+                && php artisan migrate --force
+                && php artisan db:seed --force
+                && exec php artisan schedule:work
+        environment:
+            WWWUSER: '${WWWUSER}'
+            LARAVEL_SAIL: 1
+        volumes:
+            - '.:/var/www/html'
+        networks:
+            - sail
+        depends_on:
+            laravel.test:
+                condition: service_started
+            pgsql:
+                condition: service_healthy
+
+    pgsql:
+        image: 'postgres:18-alpine'
+        ports:
+            - '${FORWARD_DB_PORT:-54320}:5432'
+        environment:
+            PGPASSWORD: '${DB_PASSWORD:-secret}'
+            POSTGRES_DB: '${DB_DATABASE}'
+            POSTGRES_USER: '${DB_USERNAME}'
+            POSTGRES_PASSWORD: '${DB_PASSWORD:-secret}'
+        volumes:
+            - 'sail-pgsql:/var/lib/postgresql'
+            - './vendor/laravel/sail/database/pgsql/create-testing-database.sql:/docker-entrypoint-initdb.d/10-create-testing-database.sql'
+        networks:
+            - sail
+        healthcheck:
+            test:
+                - CMD
+                - pg_isready
+                - '-q'
+                - '-d'
+                - '${DB_DATABASE}'
+                - '-U'
+                - '${DB_USERNAME}'
+            retries: 10
+            interval: 2s
+            timeout: 5s
+
+    # The Flutter app as a web app on http://localhost:8180, running from the
+    # bind-mounted ../app so your edits are picked up. See the README for hot
+    # reload. Running Flutter natively instead is fine too.
+    flutter:
+        build:
+            context: '../app'
+            target: dev
+        image: 'ardo-assessment/flutter-dev'
+        ports:
+            - '${FLUTTER_PORT:-8180}:8080'
+        environment:
+            # The browser calls the API, so this is the address as seen from
+            # your machine, not from inside Docker.
+            API_BASE_URL: 'http://localhost:${APP_PORT:-8100}/api'
+        volumes:
+            - '../app:/app'
+            # Kept inside the container, so a native `flutter run` on your
+            # machine and this container do not overwrite each other's build
+            # state.
+            - '/app/.dart_tool'
+            - '/app/build'
+            - 'flutter-pub-cache:/pub-cache'
+        stdin_open: true
+        tty: true
+
+networks:
+    sail:
+        driver: bridge
+volumes:
+    sail-pgsql:
+        driver: local
+    flutter-pub-cache:
+        driver: local

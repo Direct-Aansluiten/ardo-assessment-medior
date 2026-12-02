@@ -55,6 +55,15 @@ class ReadingsRequest {
   final completer = Completer<List<HourlyReading>>();
 }
 
+/// A request to rename a device that the test still has to answer.
+class RenameRequest {
+  RenameRequest(this.deviceId, this.name);
+
+  final int deviceId;
+  final String name;
+  final completer = Completer<Device>();
+}
+
 /// DeviceService stand-in whose responses are completed by the test, so it
 /// can look at the screen while a request is still in flight.
 class FakeDeviceService extends DeviceService {
@@ -62,6 +71,7 @@ class FakeDeviceService extends DeviceService {
 
   final deviceRequests = <Completer<List<Device>>>[];
   final readingsRequests = <ReadingsRequest>[];
+  final renameRequests = <RenameRequest>[];
 
   @override
   Future<List<Device>> fetchDevices() {
@@ -74,6 +84,13 @@ class FakeDeviceService extends DeviceService {
   Future<List<HourlyReading>> fetchReadings(int deviceId, DateTime day) {
     final request = ReadingsRequest(deviceId, day);
     readingsRequests.add(request);
+    return request.completer.future;
+  }
+
+  @override
+  Future<Device> renameDevice(int deviceId, String name) {
+    final request = RenameRequest(deviceId, name);
+    renameRequests.add(request);
     return request.completer.future;
   }
 }
@@ -493,6 +510,210 @@ void main() {
 
       expect(find.text('dinsdag 15 december 2026'), findsOneWidget);
       expect(devices.readingsRequests.last.day, DateTime.utc(2026, 12, 15));
+    });
+  });
+
+  group('renaming the device', () {
+    Future<void> openDialog(WidgetTester tester) async {
+      await pumpScreen(tester);
+      devices.readingsRequests.single.completer.complete(
+        hoursFrom(todayStart, [412]),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byTooltip('Naam wijzigen'));
+      await tester.pumpAndSettle();
+    }
+
+    String typedName(WidgetTester tester) {
+      return tester
+          .widget<EditableText>(find.byType(EditableText))
+          .controller
+          .text;
+    }
+
+    testWidgets('starts from the current name', (tester) async {
+      await openDialog(tester);
+
+      expect(find.text('Naam wijzigen'), findsOneWidget);
+      expect(typedName(tester), 'Laadpaal oprit');
+    });
+
+    testWidgets('shows the new name once it is saved', (tester) async {
+      await openDialog(tester);
+
+      await tester.enterText(find.byType(TextFormField), 'Laadpaal garage');
+      await tester.tap(find.text('Opslaan'));
+      await tester.pump();
+
+      final request = devices.renameRequests.single;
+      expect(request.deviceId, 7);
+      expect(request.name, 'Laadpaal garage');
+      // Still open, and busy, until the API has answered.
+      expect(find.text('Naam wijzigen'), findsOneWidget);
+      expect(find.text('Opslaan'), findsNothing);
+
+      request.completer.complete(device(name: 'Laadpaal garage'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Naam wijzigen'), findsNothing);
+      expect(find.text('Laadpaal garage'), findsOneWidget);
+      expect(find.text('Laadpaal oprit'), findsNothing);
+      expect(find.text('De naam is gewijzigd.'), findsOneWidget);
+    });
+
+    testWidgets('does not count spaces around the name', (tester) async {
+      await openDialog(tester);
+
+      // 40 characters, plus spaces that would take it over the limit.
+      final name = 'a' * 40;
+      await tester.enterText(find.byType(TextFormField), '  $name  ');
+      await tester.tap(find.text('Opslaan'));
+      await tester.pump();
+
+      expect(devices.renameRequests.single.name, name);
+    });
+
+    testWidgets('requires a name', (tester) async {
+      await openDialog(tester);
+
+      await tester.enterText(find.byType(TextFormField), '   ');
+      await tester.tap(find.text('Opslaan'));
+      await tester.pump();
+
+      expect(find.text('Vul een naam in.'), findsOneWidget);
+      expect(devices.renameRequests, isEmpty);
+    });
+
+    testWidgets('refuses a name of more than 40 characters', (tester) async {
+      await openDialog(tester);
+
+      await tester.enterText(find.byType(TextFormField), 'a' * 41);
+      await tester.tap(find.text('Opslaan'));
+      await tester.pump();
+
+      expect(
+        find.text('Een naam mag maximaal 40 tekens hebben.'),
+        findsOneWidget,
+      );
+      expect(devices.renameRequests, isEmpty);
+    });
+
+    testWidgets('says why saving failed and keeps what was typed', (
+      tester,
+    ) async {
+      await openDialog(tester);
+
+      await tester.enterText(find.byType(TextFormField), 'Laadpaal garage');
+      await tester.tap(find.text('Opslaan'));
+      await tester.pump();
+
+      devices.renameRequests.single.completer.completeError(
+        ApiException(
+          'Kan geen verbinding maken met de server. Controleer je verbinding '
+          'en probeer het opnieuw.',
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('Kan geen verbinding maken'), findsOneWidget);
+      expect(typedName(tester), 'Laadpaal garage');
+      // Nothing was saved, so the screen behind still has the old name.
+      expect(find.text('Laadpaal oprit'), findsOneWidget);
+
+      // And it can simply be tried again.
+      await tester.tap(find.text('Opslaan'));
+      await tester.pump();
+      devices.renameRequests.last.completer.complete(
+        device(name: 'Laadpaal garage'),
+      );
+      await tester.pumpAndSettle();
+
+      expect(devices.renameRequests, hasLength(2));
+      expect(find.text('Naam wijzigen'), findsNothing);
+      expect(find.text('Laadpaal garage'), findsOneWidget);
+    });
+
+    testWidgets('says so in Dutch when the server fails', (tester) async {
+      await openDialog(tester);
+
+      await tester.enterText(find.byType(TextFormField), 'Laadpaal garage');
+      await tester.tap(find.text('Opslaan'));
+      await tester.pump();
+
+      devices.renameRequests.single.completer.completeError(
+        ApiException('Server Error', statusCode: 500),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        find.textContaining('Het is niet gelukt om de naam op te slaan.'),
+        findsOneWidget,
+      );
+      expect(find.text('Server Error'), findsNothing);
+      expect(typedName(tester), 'Laadpaal garage');
+    });
+
+    testWidgets('shows what the API says about the name on the field', (
+      tester,
+    ) async {
+      await openDialog(tester);
+
+      await tester.enterText(find.byType(TextFormField), 'Laadpaal garage');
+      await tester.tap(find.text('Opslaan'));
+      await tester.pump();
+
+      devices.renameRequests.single.completer.completeError(
+        ValidationException('The name is not allowed.', {
+          'name': ['The name is not allowed.'],
+        }),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('The name is not allowed.'), findsOneWidget);
+      expect(typedName(tester), 'Laadpaal garage');
+
+      // It was about that name, so it goes away once the name changes.
+      await tester.enterText(find.byType(TextFormField), 'Laadpaal schuur');
+      await tester.pumpAndSettle();
+
+      expect(find.text('The name is not allowed.'), findsNothing);
+    });
+
+    testWidgets('saves nothing when the name is unchanged or cancelled', (
+      tester,
+    ) async {
+      await openDialog(tester);
+
+      await tester.tap(find.text('Opslaan'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Naam wijzigen'), findsNothing);
+
+      await tester.tap(find.byTooltip('Naam wijzigen'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextFormField), 'Iets anders');
+      await tester.tap(find.text('Annuleren'));
+      await tester.pumpAndSettle();
+
+      expect(devices.renameRequests, isEmpty);
+      expect(find.text('Laadpaal oprit'), findsOneWidget);
+      expect(find.text('De naam is gewijzigd.'), findsNothing);
+    });
+
+    testWidgets('logs out when the session has expired', (tester) async {
+      await openDialog(tester);
+
+      await tester.enterText(find.byType(TextFormField), 'Laadpaal garage');
+      await tester.tap(find.text('Opslaan'));
+      await tester.pump();
+
+      devices.renameRequests.single.completer.completeError(
+        UnauthenticatedException('Unauthenticated.'),
+      );
+      await tester.pumpAndSettle();
+
+      expect(auth.logoutCalls, 1);
     });
   });
 

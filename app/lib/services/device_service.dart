@@ -1,9 +1,14 @@
+import 'package:flutter/foundation.dart';
+
 import '../api/api_client.dart';
 import '../models/device.dart';
 import '../models/hourly_reading.dart';
 
-/// Reads the user's devices and their readings.
-class DeviceService {
+/// Reads the user's devices and their readings, and renames a device.
+///
+/// Extends [ChangeNotifier] so a screen that shows devices can listen for a
+/// change to one of them (a new name) and load them again.
+class DeviceService extends ChangeNotifier {
   DeviceService(this._api);
 
   final ApiClient _api;
@@ -41,6 +46,24 @@ class DeviceService {
     return (json!['data'] as List)
         .map((row) => HourlyReading.fromJson(row as Map<String, dynamic>))
         .toList();
+  }
+
+  /// Gives device [deviceId] the name [name] and returns the device as it is
+  /// now. Notifies the listeners of this service when that worked.
+  ///
+  /// The API ignores spaces around [name]. Throws a [ValidationException]
+  /// with the message on `name` when the API does not accept the name, an
+  /// [ApiException] when the request fails otherwise, and an
+  /// [UnauthenticatedException] when the session has expired.
+  Future<Device> renameDevice(int deviceId, String name) async {
+    final json = await _api.patch(
+      '/v1/devices/$deviceId',
+      body: {'name': name},
+    );
+    final device = Device.fromJson(json!['data'] as Map<String, dynamic>);
+
+    notifyListeners();
+    return device;
   }
 
   /// [day] as the API expects it: `YYYY-MM-DD`.

@@ -12,6 +12,7 @@ import '../widgets/day_total_card.dart';
 import '../widgets/device_tile.dart';
 import '../widgets/hourly_reading_tile.dart';
 import '../widgets/message_view.dart';
+import '../widgets/rename_device_dialog.dart';
 
 /// One device: its name and kind, and how much energy it consumed per hour
 /// on one day, with the total of that day.
@@ -22,6 +23,9 @@ import '../widgets/message_view.dart';
 /// proberen" when loading fails and a message of its own for a day without
 /// readings. A 401 logs the user out, which sends them back to the login
 /// screen.
+///
+/// The pencil in the app bar lets the user give the device a name of their
+/// own.
 class DeviceDetailScreen extends StatefulWidget {
   const DeviceDetailScreen({
     super.key,
@@ -159,12 +163,37 @@ class _DeviceDetailScreenState extends State<DeviceDetailScreen> {
     if (day != _day) _showDay(day);
   }
 
+  Future<void> _rename(Device device) async {
+    final renamed = await RenameDeviceDialog.show(
+      context,
+      device: device,
+      authService: widget.authService,
+      deviceService: widget.deviceService,
+    );
+    if (renamed == null || !mounted) return;
+
+    setState(() => _device = renamed);
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(const SnackBar(content: Text('De naam is gewijzigd.')));
+  }
+
   @override
   Widget build(BuildContext context) {
     final device = _device;
 
     return Scaffold(
-      appBar: AppBar(title: Text(device?.name ?? 'Apparaat')),
+      appBar: AppBar(
+        title: Text(device?.name ?? 'Apparaat'),
+        actions: [
+          if (device != null)
+            IconButton(
+              tooltip: 'Naam wijzigen',
+              icon: const Icon(Icons.edit),
+              onPressed: () => _rename(device),
+            ),
+        ],
+      ),
       body: _buildBody(device),
     );
   }

@@ -14,7 +14,8 @@ import '../widgets/message_view.dart';
 /// Shows a spinner while loading, a message with "Opnieuw proberen" when
 /// loading fails, and a message of its own when the user has no devices yet.
 /// A 401 logs the user out, which sends them back to the login screen.
-/// Tapping a device opens its detail screen.
+/// Tapping a device opens its detail screen. The list loads again when
+/// [DeviceService] reports that a device has changed, e.g. was renamed.
 class DevicesScreen extends StatefulWidget {
   const DevicesScreen({
     super.key,
@@ -39,7 +40,14 @@ class _DevicesScreenState extends State<DevicesScreen> {
   @override
   void initState() {
     super.initState();
+    widget.deviceService.addListener(_load);
     _load();
+  }
+
+  @override
+  void dispose() {
+    widget.deviceService.removeListener(_load);
+    super.dispose();
   }
 
   Future<void> _load() async {
